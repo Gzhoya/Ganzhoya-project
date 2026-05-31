@@ -1,0 +1,319 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using InPro.Services;
+
+namespace InPro;
+
+public partial class App : Application
+{
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    private const uint WM_SETICON = 0x0080;
+    private const int ICON_SMALL = 0; // taskbar icon
+    private const int ICON_BIG = 1;   // alt-tab icon
+
+    private static readonly Mutex AppMutex = new(true, "InPro_SingleInstance_Mutex");
+    private static readonly EventWaitHandle ShowEvent = new(false, EventResetMode.AutoReset, "InPro_ShowSignal");
+    private MainWindow? _mainWindow;
+    private HotkeyService? _hotkey;
+    private readonly ConfigService _cfg = new();
+    private ResourceDictionary? _currentThemeDict;
+    private System.Windows.Forms.NotifyIcon? _trayIcon;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+
+        // Global exception handlers — last line of defense against silent crashes
+        DispatcherUnhandledException += (s, ex) =>
+        {
+            try
+            {
+                System.Windows.MessageBox.Show(
+                    $"发生未处理的错误:\n{ex.Exception.Message}\n\n程序将继续运行。",
+                    "InPro 错误", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+            }
+            catch { }
+            ex.Handled = true;
+        };
+
+        AppDomain.CurrentDomain.UnhandledException += (s, ex) =>
+        {
+            try
+            {
+                if (ex.ExceptionObject is Exception exc)
+                {
+                    System.Windows.MessageBox.Show(
+                        $"发生后台错误:\n{exc.Message}\n\n程序将继续运行。",
+                        "InPro 错误", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+                }
+            }
+            catch { }
+        };
+
+        TaskScheduler.UnobservedTaskException += (s, ex) =>
+        {
+            try { ex.SetObserved(); } catch { }
+        };
+
+        if (!AppMutex.WaitOne(TimeSpan.Zero, true))
+        {
+            ShowEvent.Set();
+            Shutdown();
+            return;
+        }
+
+        // Load theme resource dictionary
+        ApplyThemeResources();
+
+        _mainWindow = new MainWindow();
+
+        // Apply window icon using System.Drawing.Icon (preserves multi-frame ICO)
+        try
+        {
+            var iconPath = GetEffectiveIconPath();
+            if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
+                _mainWindow.Icon = LoadWpfIcon(iconPath);
+        }
+        catch { }
+
+        _mainWindow.Show();
+
+        // Force taskbar icon via native WM_SETICON (layered windows bypass WPF Icon propagation)
+        try
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(_mainWindow).Handle;
+            var iconPath = GetEffectiveIconPath();
+            if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
+            {
+                using var nativeIcon = new System.Drawing.Icon(iconPath);
+                SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, nativeIcon.Handle);
+                SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_BIG, nativeIcon.Handle);
+            }
+        }
+        catch { }
+
+        // Initialize system tray icon
+        InitializeTrayIcon();
+
+        // Register global hotkey
+        try
+        {
+            var config = _cfg.Load();
+            if (!string.IsNullOrWhiteSpace(config.Settings.GlobalHotkey))
+            {
+                _hotkey = new HotkeyService(_mainWindow);
+                _hotkey.Pressed += () =>
+                {
+                    try
+                    {
+                        _mainWindow.Dispatcher.Invoke(() => _mainWindow.ToggleWindow());
+                    }
+                    catch { }
+                };
+                _hotkey.Register(config.Settings.GlobalHotkey);
+            }
+        }
+        catch { }
+
+        // Second-instance signal listener
+        var signalThread = new Thread(() =>
+        {
+            while (true)
+            {
+                try
+                {
+                    ShowEvent.WaitOne();
+                    _mainWindow.Dispatcher.Invoke(() => _mainWindow.ToggleFromTray());
+                }
+                catch { }
+            }
+        })
+        { IsBackground = true };
+        signalThread.Start();
+    }
+
+    private void ApplyThemeResources()
+    {
+        try
+        {
+            var config = _cfg.Load();
+            var theme = config.Settings.Theme;
+            if (theme == "system")
+                theme = IsSystemDarkMode() ? "dark" : "light";
+
+            var dict = LoadThemeDictionary(theme);
+            if (dict != null)
+            {
+                _currentThemeDict = dict;
+                Resources.MergedDictionaries.Add(dict);
+            }
+        }
+        catch { }
+    }
+
+    public void SwapTheme(string theme)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_currentThemeDict != null)
+                Resources.MergedDictionaries.Remove(_currentThemeDict);
+
+            if (theme == "system")
+                theme = IsSystemDarkMode() ? "dark" : "light";
+
+            var dict = LoadThemeDictionary(theme);
+            if (dict != null)
+            {
+                _currentThemeDict = dict;
+                Resources.MergedDictionaries.Add(dict);
+            }
+        });
+    }
+
+    private static ResourceDictionary? LoadThemeDictionary(string theme)
+    {
+        try
+        {
+            var exeDir = AppDomain.CurrentDomain.BaseDirectory;
+            var themePath = Path.Combine(exeDir, "Themes", theme == "light" ? "LightTheme.xaml" : "DarkTheme.xaml");
+            if (File.Exists(themePath))
+                return new ResourceDictionary { Source = new Uri(themePath, UriKind.Absolute) };
+        }
+        catch { }
+        return null;
+    }
+
+    private static bool IsSystemDarkMode()
+    {
+        try
+        {
+            const string key = @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+            var value = Microsoft.Win32.Registry.GetValue(key, "AppsUseLightTheme", 1);
+            return value is 0;
+        }
+        catch { return true; }
+    }
+
+    private System.Drawing.Icon LoadAppIcon()
+    {
+        try
+        {
+            var path = GetEffectiveIconPath();
+            if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                return new System.Drawing.Icon(path);
+        }
+        catch { }
+        return System.Drawing.SystemIcons.Application;
+    }
+
+    /// <summary>Loads a WPF ImageSource from an ICO file, using System.Drawing.Icon
+    /// which preserves multi-frame ICO data rather than discarding it like BitmapImage.</summary>
+    private static ImageSource LoadWpfIcon(string icoPath)
+    {
+        using var icon = new System.Drawing.Icon(icoPath);
+        return System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(
+            icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+    }
+
+    public void ReloadAppIcon()
+    {
+        try
+        {
+            var icon = LoadAppIcon();
+            if (_trayIcon != null)
+            {
+                var oldIcon = _trayIcon.Icon;
+                _trayIcon.Icon = icon;
+                oldIcon?.Dispose();
+            }
+
+            if (_mainWindow != null)
+            {
+                var iconPath = GetEffectiveIconPath();
+                if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
+                {
+                    _mainWindow.Icon = LoadWpfIcon(iconPath);
+
+                    // Also force via native WM_SETICON
+                    try
+                    {
+                        var hwnd = new System.Windows.Interop.WindowInteropHelper(_mainWindow).Handle;
+                        using var nativeIcon = new System.Drawing.Icon(iconPath);
+                        SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_SMALL, nativeIcon.Handle);
+                        SendMessage(hwnd, WM_SETICON, (IntPtr)ICON_BIG, nativeIcon.Handle);
+                    }
+                    catch { }
+                }
+            }
+
+        }
+        catch { }
+    }
+
+    private static string GetEffectiveIconPath()
+    {
+        var customPath = IconConverterService.DefaultIcoPath;
+        if (File.Exists(customPath)) return customPath;
+        var defaultPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app.ico");
+        if (File.Exists(defaultPath)) return defaultPath;
+        return "";
+    }
+
+    private void InitializeTrayIcon()
+    {
+        try
+        {
+            var icon = LoadAppIcon();
+
+            _trayIcon = new System.Windows.Forms.NotifyIcon
+            {
+                Icon = icon,
+                Text = "InPro",
+                Visible = true
+            };
+
+            var menu = new System.Windows.Forms.ContextMenuStrip();
+            menu.Items.Add("显示窗口", null, (_, _) =>
+            {
+                _mainWindow?.Dispatcher.Invoke(() => _mainWindow.ToggleFromTray());
+            });
+            menu.Items.Add("设置", null, (_, _) =>
+            {
+                _mainWindow?.Dispatcher.Invoke(() => _mainWindow.OpenSettings());
+            });
+            menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+            menu.Items.Add("退出", null, (_, _) =>
+            {
+                _trayIcon!.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+                _mainWindow?.ShutdownApp();
+            });
+
+            _trayIcon.ContextMenuStrip = menu;
+
+            _trayIcon.MouseClick += (_, e) =>
+            {
+                if (e.Button == System.Windows.Forms.MouseButtons.Left)
+                    _mainWindow?.Dispatcher.Invoke(() => _mainWindow.ToggleFromTray());
+            };
+        }
+        catch { }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _trayIcon?.Dispose();
+        _hotkey?.Dispose();
+        base.OnExit(e);
+    }
+}

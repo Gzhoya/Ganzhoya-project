@@ -1,0 +1,48 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Core colors -->
+    <Color x:Key="AccentColor">#0078D4</Color>
+    <SolidColorBrush x:Key="AccentBrush" Color="{DynamicResource AccentColor}" />
+
+    <Color x:Key="BgColor">#1E1E1E</Color>
+    <SolidColorBrush x:Key="BgBrush" Color="{DynamicResource BgColor}" />
+
+    <Color x:Key="CategoryBgColor">#0A000000</Color>
+    <Color x:Key="CategorySelectedBgColor">#2D2D2D</Color>
+    <Color x:Key="CategoryHoverBgColor">#2A2A2A</Color>
+
+    <SolidColorBrush x:Key="CategorySelectedBgBrush" Color="{DynamicResource CategorySelectedBgColor}" />
+    <SolidColorBrush x:Key="CategoryHoverBgBrush" Color="{DynamicResource CategoryHoverBgColor}" />
+
+    <Color x:Key="ItemHoverBgColor">#3C3C3C</Color>
+    <SolidColorBrush x:Key="ItemHoverBgBrush" Color="{DynamicResource ItemHoverBgColor}" />
+
+    <Color x:Key="BorderColor">#3F3F3F</Color>
+    <SolidColorBrush x:Key="BorderBrush" Color="{DynamicResource BorderColor}" />
+
+    <Color x:Key="TextPrimaryColor">#FFFFFF</Color>
+    <Color x:Key="TextSecondaryColor">#A0A0A0</Color>
+    <Color x:Key="TextMutedColor">#60FFFFFF</Color>
+
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="{DynamicResource TextPrimaryColor}" />
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="{DynamicResource TextSecondaryColor}" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="{DynamicResource TextMutedColor}" />
+
+    <Color x:Key="SearchBgColor">#1AFFFFFF</Color>
+    <Color x:Key="DividerColor">#2D2D2D</Color>
+
+    <SolidColorBrush x:Key="SearchBgBrush" Color="{DynamicResource SearchBgColor}" />
+    <SolidColorBrush x:Key="DividerBrush" Color="{DynamicResource DividerColor}" />
+
+    <Color x:Key="ScrollBarColor">#50FFFFFF</Color>
+    <Color x:Key="InactiveSelectionColor">#3FFFFFFF</Color>
+
+    <Color x:Key="BottomBarBgColor">#252525</Color>
+    <SolidColorBrush x:Key="BottomBarBgBrush" Color="{DynamicResource BottomBarBgColor}" />
+    <Color x:Key="BottomBarTextColor">#808080</Color>
+    <SolidColorBrush x:Key="BottomBarTextBrush" Color="{DynamicResource BottomBarTextColor}" />
+    <Color x:Key="BottomBarBtnHoverColor">#1AFFFFFF</Color>
+    <SolidColorBrush x:Key="BottomBarBtnHoverBrush" Color="{DynamicResource BottomBarBtnHoverColor}" />
+
+</ResourceDictionary>
