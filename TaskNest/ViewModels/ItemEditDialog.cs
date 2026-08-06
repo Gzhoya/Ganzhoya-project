@@ -17,6 +17,7 @@ public partial class ItemEditDialog : Window
     public string Description { get; set; }
     public bool RunAsAdmin { get; set; }
 
+    private readonly AppItem _item;
     private readonly TextBox _nameBox, _pathBox, _argsBox, _workDirBox, _descBox;
     private readonly CheckBox _adminCheck;
 
@@ -30,6 +31,7 @@ public partial class ItemEditDialog : Window
         ShowInTaskbar = false;
         MinWidth = 400;
 
+        _item = item;
         ItemName = item.Name;
         TargetPath = item.TargetPath;
         Arguments = item.Arguments;
@@ -140,6 +142,17 @@ public partial class ItemEditDialog : Window
             MessageBox.Show("路径不能为空", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+
+        // Apply changes directly to the AppItem
+        _item.Name = ItemName;
+        _item.TargetPath = TargetPath;
+        _item.Arguments = Arguments;
+        _item.WorkingDir = WorkingDir;
+        _item.SearchText = Description;
+        _item.RunAsAdmin = RunAsAdmin;
+
+        // Synchronously save to disk immediately
+        ConfigService.Instance.SaveImmediate(ConfigService.Instance.Current);
 
         DialogResult = true;
         Close();

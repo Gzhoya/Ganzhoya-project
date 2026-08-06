@@ -16,13 +16,12 @@ namespace InPro.ViewModels;
 
 public class MainViewModel : INotifyPropertyChanged
 {
-    private readonly ConfigService _cfg = new();
+    private readonly ConfigService _cfg = ConfigService.Instance;
     private AppConfig _config = null!;
     private int _iconSize = 48;
 
     public ObservableCollection<Category> Categories { get; } = new();
     public ObservableCollection<AppItem> FilteredItems { get; } = new();
-    public ObservableCollection<AppItem> RecentItems { get; } = new();
 
     private Category? _selectedCategory;
     public Category? SelectedCategory
@@ -74,26 +73,6 @@ public class MainViewModel : INotifyPropertyChanged
         set { _emptyHint = value; OnPropertyChanged(); }
     }
 
-    private bool _showRecentTab;
-    public bool ShowRecentTab
-    {
-        get => _showRecentTab;
-        set { _showRecentTab = value; OnPropertyChanged(); }
-    }
-
-    private bool _recentPanelExpanded = true;
-    public bool RecentPanelExpanded
-    {
-        get => _recentPanelExpanded;
-        set
-        {
-            _recentPanelExpanded = value;
-            _config.Settings.RecentPanelExpanded = value;
-            OnPropertyChanged();
-            _cfg.SaveImmediate();
-        }
-    }
-
     private bool _bottomBarExpanded = true;
     public bool BottomBarExpanded
     {
@@ -103,7 +82,7 @@ public class MainViewModel : INotifyPropertyChanged
             _bottomBarExpanded = value;
             _config.Settings.BottomBarExpanded = value;
             OnPropertyChanged();
-            _cfg.SaveImmediate();
+            _cfg.SaveImmediate(_config);
         }
     }
 
@@ -146,7 +125,6 @@ public class MainViewModel : INotifyPropertyChanged
     {
         _config = _cfg.Load();
         IconSize = _config.Settings.IconSize;
-        _recentPanelExpanded = _config.Settings.RecentPanelExpanded;
         _bottomBarExpanded = _config.Settings.BottomBarExpanded;
         Categories.Clear();
         foreach (var c in _config.Categories.OrderBy(c => c.SortOrder))
@@ -158,15 +136,46 @@ public class MainViewModel : INotifyPropertyChanged
             WireItemCommands(c.Items);
             Categories.Add(c);
         }
-        LoadRecentItems();
 
-        OnPropertyChanged(nameof(RecentPanelExpanded));
         OnPropertyChanged(nameof(BottomBarExpanded));
+        OnPropertyChanged(nameof(PrivacyCategory));
 
         if (SelectedCategory == null && Categories.Count > 0)
             SelectedCategory = Categories[0];
         else
             RefreshItems();
+    }
+
+    /// <summary>当前唯一的隐私分类（设置了密码的分类）；没有则返回 null。</summary>
+    public Category? PrivacyCategory => Categories.FirstOrDefault(c => c.IsPrivacyCategory);
+
+    /// <summary>
+    /// 创建隐私分类（设置密码）。已有隐私分类时返回 false 拒绝创建。
+    /// 创建后立即解锁选中。
+    /// </summary>
+    public bool CreatePrivacyCategory(string name, string icon, string password)
+    {
+        if (PrivacyCategory != null) return false;
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrEmpty(password)) return false;
+
+        var salt = PrivacyService.NewSaltHex();
+        var cat = new Category
+        {
+            Name = name.Trim(),
+            Icon = icon,
+            SortOrder = Categories.Count,
+            PasswordSalt = salt,
+            PasswordHash = PrivacyService.Hash(password, salt),
+            IsUnlocked = true,
+        };
+        Categories.Add(cat);
+        _config.Categories.Add(cat);
+        _cfg.SaveImmediate(_config);
+        File.AppendAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+            $"{DateTime.Now:HH:mm:ss.fff} [CreatePrivacyCategory] name={cat.Name}\n");
+        OnPropertyChanged(nameof(PrivacyCategory));
+        SelectedCategory = cat;
+        return true;
     }
 
     /// <summary>
@@ -282,6 +291,16 @@ public class MainViewModel : INotifyPropertyChanged
             return;
         }
 
+        // 隐私分类：未解锁/锁死时不显示任何内容
+        if (_selectedCategory.IsPrivacyCategory && !_selectedCategory.CanModify)
+        {
+            EmptyHint = _selectedCategory.IsLocked
+                ? "该分类已锁定，只能右键删除后重新创建。"
+                : "该分类已加密，点击 🔒 隐私分类 输入密码解锁";
+            OnPropertyChanged(nameof(FilteredItems));
+            return;
+        }
+
         var query = _selectedCategory.Items.AsEnumerable();
         if (!string.IsNullOrWhiteSpace(_searchText))
         {
@@ -302,45 +321,21 @@ public class MainViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(FilteredItems));
     }
 
-    private void LoadRecentItems()
-    {
-        RecentItems.Clear();
-
-        var recentIds = new HashSet<string>();
-        foreach (var r in _config.RecentItems.OrderByDescending(r => r.LastLaunched).Take(20))
-        {
-            if (RecentItems.Count >= 5) break;
-            if (recentIds.Contains(r.ItemId)) continue;
-            _config.LaunchCount.TryGetValue(r.ItemId, out var count);
-            if (count < 3) continue;
-            recentIds.Add(r.ItemId);
-
-            var cat = _config.Categories.FirstOrDefault(c => c.Id == r.CategoryId);
-            var item = cat?.Items.FirstOrDefault(i => i.Id == r.ItemId);
-            if (item != null)
-            {
-                if (item.IconSource == null)
-                {
-                    var cached = IconExtractor.ExtractAndCache(item.TargetPath);
-                    if (cached != null)
-                    {
-                        item.IconPath = cached;
-                        item.IconSource = IconExtractor.LoadFromCache(cached);
-                    }
-                }
-                RecentItems.Add(item);
-            }
-        }
-
-        ShowRecentTab = _config.RecentItems.Count > 0;
-    }
-
     /// <summary>
     /// Handles drag-drop. Never throws — all exceptions caught and reported.
     /// </summary>
     public void AddFromFilePath(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
+        if (_selectedCategory != null && !_selectedCategory.CanModify)
+        {
+            MessageBox.Show(
+                _selectedCategory.IsLocked
+                    ? "该分类已锁定，无法添加软件。"
+                    : "该分类已加密，请先解锁再添加软件。",
+                "无法添加", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         try
         {
             var ext = Path.GetExtension(path).ToLower();
@@ -441,7 +436,9 @@ public class MainViewModel : INotifyPropertyChanged
                 item.IconSource = IconExtractor.LoadFromCache(cachedIcon);
 
             _selectedCategory.Items.Add(item);
-            _cfg.SaveImmediate();
+            _cfg.SaveImmediate(_config);
+            File.AppendAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+                $"{DateTime.Now:HH:mm:ss.fff} [AddFromFilePath] name={item.Name} cats={_config.Categories.Count}\n");
             RefreshItems();
         }
         catch (Exception ex)
@@ -529,7 +526,7 @@ public class MainViewModel : INotifyPropertyChanged
                 catch { }
             }
 
-            _cfg.SaveImmediate();
+            _cfg.SaveImmediate(_config);
             Load();
             MessageBox.Show($"导入完成，共添加 {count} 个快捷方式", "导入成功",
                 MessageBoxButton.OK, MessageBoxImage.Information);
@@ -544,18 +541,23 @@ public class MainViewModel : INotifyPropertyChanged
     public void CreateCategory(string name, string icon = "\U0001f4c1")
     {
         if (string.IsNullOrWhiteSpace(name)) return;
+        var log = $"{DateTime.Now:HH:mm:ss.fff} [CreateCategory] name={name}\n";
         var cat = new Category { Name = name, Icon = icon, SortOrder = Categories.Count };
         Categories.Add(cat);
         _config.Categories.Add(cat);
-        _cfg.SaveImmediate();
+        _cfg.SaveImmediate(_config);
+        log += $"{DateTime.Now:HH:mm:ss.fff} [CreateCategory] SaveImmediate called, cats={_config.Categories.Count}\n";
+        File.AppendAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"), log);
         SelectedCategory = cat;
     }
 
     public void RenameCategory(Category cat, string name)
     {
-        if (cat == null || string.IsNullOrWhiteSpace(name) || name == cat.Name) return;
+        if (cat == null || !cat.CanModify || string.IsNullOrWhiteSpace(name) || name == cat.Name) return;
         cat.Name = name;
-        _cfg.SaveImmediate();
+        _cfg.SaveImmediate(_config);
+        File.AppendAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+            $"{DateTime.Now:HH:mm:ss.fff} [RenameCategory] {cat.Name}\n");
     }
 
     private void DeleteCategory(Category? cat)
@@ -569,12 +571,16 @@ public class MainViewModel : INotifyPropertyChanged
         Categories.Remove(cat);
         _config.Categories.RemoveAll(c => c.Id == cat.Id);
         if (_selectedCategory == cat) SelectedCategory = Categories.FirstOrDefault();
-        _cfg.SaveImmediate();
+        _cfg.SaveImmediate(_config);
+        OnPropertyChanged(nameof(PrivacyCategory));
+        File.AppendAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+            $"{DateTime.Now:HH:mm:ss.fff} [DeleteCategory] {cat.Name}\n");
     }
 
     public void EditItem(AppItem? item)
     {
         if (item == null) return;
+        if (_selectedCategory != null && !_selectedCategory.CanModify) return;
         var dlg = new ItemEditDialog(item);
         dlg.Owner = Application.Current.MainWindow;
         if (dlg.ShowDialog() != true) return;
@@ -595,15 +601,20 @@ public class MainViewModel : INotifyPropertyChanged
             item.IconSource = IconExtractor.LoadFromCache(cached);
         }
 
-        _cfg.SaveImmediate();
+        _cfg.SaveImmediate(_config);
+        File.AppendAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+            $"{DateTime.Now:HH:mm:ss.fff} [EditItem] name={item.Name}\n");
         RefreshItems();
     }
 
     private void DeleteItem(AppItem? item)
     {
         if (item == null || _selectedCategory == null) return;
+        if (!_selectedCategory.CanModify) return;
         _selectedCategory.Items.Remove(item);
-        _cfg.SaveImmediate();
+        _cfg.SaveImmediate(_config);
+        File.AppendAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+            $"{DateTime.Now:HH:mm:ss.fff} [DeleteItem] name={item.Name}\n");
         RefreshItems();
     }
 
@@ -623,44 +634,12 @@ public class MainViewModel : INotifyPropertyChanged
             };
             if (item.RunAsAdmin) psi.Verb = "runas";
             Process.Start(psi);
-
-            // Track launch
-            TrackLaunch(item);
         }
         catch (Exception ex)
         {
             MessageBox.Show($"启动失败:\n{item.TargetPath}\n\n{ex.Message}",
                 "启动错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
-    }
-
-    private void TrackLaunch(AppItem item)
-    {
-        try
-        {
-            var now = DateTime.Now.ToString("o");
-            // Update recent items
-            _config.RecentItems.RemoveAll(r => r.ItemId == item.Id);
-            _config.RecentItems.Insert(0, new RecentItem
-            {
-                ItemId = item.Id,
-                CategoryId = _selectedCategory?.Id ?? "",
-                Name = item.Name,
-                TargetPath = item.TargetPath,
-                LastLaunched = now,
-            });
-
-            // Trim to 5
-            while (_config.RecentItems.Count > 5)
-                _config.RecentItems.RemoveAt(_config.RecentItems.Count - 1);
-
-            // Update launch count
-            _config.LaunchCount.TryGetValue(item.Id, out var count);
-            _config.LaunchCount[item.Id] = count + 1;
-
-            _cfg.SaveImmediate();
-        }
-        catch { }
     }
 
     private void OpenLocation(AppItem? item)

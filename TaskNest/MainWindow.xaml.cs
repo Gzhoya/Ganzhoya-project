@@ -16,7 +16,7 @@ namespace InPro;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
-    private readonly ConfigService _cfg = new();
+    private readonly ConfigService _cfg = ConfigService.Instance;
     private AppConfig _config = null!;
     private SettingsWindow? _settingsWindow;
     private bool _suppressDeactivated;
@@ -181,10 +181,6 @@ public partial class MainWindow : Window
         {
             if (args.PropertyName == nameof(MainViewModel.FilteredItems))
                 UpdateEmptyState();
-            if (args.PropertyName == nameof(MainViewModel.ShowRecentTab))
-                RecentPanel.Visibility = _vm.ShowRecentTab ? Visibility.Visible : Visibility.Collapsed;
-            if (args.PropertyName == nameof(MainViewModel.RecentPanelExpanded))
-                AnimateRecentPanel(_vm.RecentPanelExpanded);
             if (args.PropertyName == nameof(MainViewModel.BottomBarExpanded))
                 AnimateBottomBar(_vm.BottomBarExpanded);
         };
@@ -193,6 +189,8 @@ public partial class MainWindow : Window
     private void Window_Closing(object sender, CancelEventArgs e)
     {
         // Always cancel WPF close. Exit goes through DoExit() → Environment.Exit().
+        System.IO.File.AppendAllText(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+            $"{DateTime.Now:HH:mm:ss.fff} [Window_Closing] cancel=true, will invoke CloseButton\n");
         e.Cancel = true;
         Dispatcher.BeginInvoke(new Action(() =>
         {
@@ -370,19 +368,29 @@ public partial class MainWindow : Window
         var hasCats = _vm.Categories.Count > 0;
         var hasSel = _vm.SelectedCategory != null;
         var hasItems = _vm.FilteredItems.Count > 0;
+        var sel = _vm.SelectedCategory;
+
+        // 解锁按钮默认隐藏，仅隐私分类锁定态显示
+        UnlockPrivacyBtn.Visibility = Visibility.Collapsed;
 
         if (!hasCats)
             EmptyHint.Text = "点击 ＋ 新建分类";
         else if (!hasSel)
             EmptyHint.Text = "点击左侧分类查看软件";
+        else if (!hasItems && sel!.IsPrivacyCategory && !sel.CanModify)
+        {
+            // 隐私分类未解锁/锁死：不泄露内容，只保留解锁入口，不显示提示文字
+            EmptyHint.Text = "";
+            if (!sel.IsLocked)
+                UnlockPrivacyBtn.Visibility = Visibility.Visible;
+        }
         else if (!hasItems)
-            EmptyHint.Text = _vm.SelectedCategory!.Items.Count == 0
+            EmptyHint.Text = sel!.Items.Count == 0
                 ? "该分类为空，拖拽 .exe / .lnk 到此处添加"
                 : "未找到匹配的软件";
 
         EmptyState.Visibility = hasItems ? Visibility.Collapsed : Visibility.Visible;
         ItemsScroller.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
-        RecentPanel.Visibility = _vm.ShowRecentTab ? Visibility.Visible : Visibility.Collapsed;
     }
 
     #region Category drag reorder
@@ -400,6 +408,8 @@ public partial class MainWindow : Window
         {
             if (current is FrameworkElement fe && fe.DataContext is Category cat)
             {
+                // 隐私分类未解锁/锁死时不可拖动（但可正常选中）
+                if (!cat.CanModify) return;
                 _catDragCategory = cat;
                 _catDragSourceIndex = _vm.Categories.IndexOf(cat);
                 _catDragActive = false;
@@ -446,6 +456,8 @@ public partial class MainWindow : Window
             {
                 var cat = _vm.Categories[i];
                 if (cat == _catDragCategory) continue;
+                // 隐私分类未解锁/锁死时不允许被其他分类撞动排序
+                if (!cat.CanModify) continue;
                 var targetContainer = CategoryList.ItemContainerGenerator.ContainerFromItem(cat) as ListBoxItem;
                 if (targetContainer == null) continue;
 
@@ -459,7 +471,7 @@ public partial class MainWindow : Window
                     for (int j = 0; j < _vm.Categories.Count; j++)
                         _vm.Categories[j].SortOrder = j;
                     // Sync SortOrder in config (Categories in VM is the same reference as _config.Categories)
-                    _cfg.SaveImmediate();
+                    _cfg.SaveImmediate(_cfg.Current);
                     break;
                 }
             }
@@ -493,6 +505,8 @@ public partial class MainWindow : Window
 
         if (!string.IsNullOrEmpty(_vm.SearchText)) return;
         if (_vm.SelectedCategory == null || _vm.SelectedCategory.Items.Count <= 1) return;
+        // 隐私分类未解锁/锁死时禁止排序拖拽
+        if (!_vm.SelectedCategory.CanModify) return;
         if (sender is not FrameworkElement fe || fe.DataContext is not AppItem item) return;
 
         _dragItem = item;
@@ -598,7 +612,7 @@ public partial class MainWindow : Window
             for (int i = 0; i < items.Count; i++)
                 items[i].SortOrder = i;
             _vm.RefreshItems();
-            _cfg.SaveImmediate();
+            _cfg.SaveImmediate(_cfg.Current);
         }
 
         CleanupDrag();
@@ -822,43 +836,10 @@ public partial class MainWindow : Window
 
     #region Panel animations
 
-    private void RecentHeader_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
-    {
-        RecentHeader.Background = (Brush)FindResource("CategoryHoverBgBrush");
-    }
-
-    private void RecentHeader_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
-    {
-        RecentHeader.Background = new SolidColorBrush(Color.FromArgb(5, 0, 0, 0));
-    }
-
-    private void RecentHeader_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
-    {
-        _vm.RecentPanelExpanded = !_vm.RecentPanelExpanded;
-        AnimateRecentPanel(_vm.RecentPanelExpanded);
-    }
-
     private void BottomBarToggle_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         _vm.BottomBarExpanded = !_vm.BottomBarExpanded;
         AnimateBottomBar(_vm.BottomBarExpanded);
-    }
-
-    private void AnimateRecentPanel(bool expanded)
-    {
-        // Chevron: 0° = right (collapsed), 90° = down (expanded)
-        var chevronAnim = new System.Windows.Media.Animation.DoubleAnimation(
-            expanded ? 90 : 0, TimeSpan.FromMilliseconds(150))
-        { EasingFunction = new System.Windows.Media.Animation.QuadraticEase() };
-        RecentChevronRotate.BeginAnimation(
-            System.Windows.Media.RotateTransform.AngleProperty, chevronAnim);
-
-        // Content scale
-        var scaleAnim = new System.Windows.Media.Animation.DoubleAnimation(
-            expanded ? 1 : 0, TimeSpan.FromMilliseconds(150))
-        { EasingFunction = new System.Windows.Media.Animation.QuadraticEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut } };
-        RecentContentScale.BeginAnimation(
-            System.Windows.Media.ScaleTransform.ScaleYProperty, scaleAnim);
     }
 
     private void AnimateBottomBar(bool expanded)
@@ -890,11 +871,6 @@ public partial class MainWindow : Window
 
     private void ApplyPanelStates()
     {
-        // Recent panel
-        var rExpanded = _vm.RecentPanelExpanded;
-        RecentChevronRotate.Angle = rExpanded ? 90 : 0;
-        RecentContentScale.ScaleY = rExpanded ? 1 : 0;
-
         // Bottom bar
         var bExpanded = _vm.BottomBarExpanded;
         if (bExpanded)
@@ -1026,6 +1002,14 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        if (!_vm.SelectedCategory.CanModify)
+        {
+            MessageBox.Show(_vm.SelectedCategory.IsLocked
+                    ? "该分类已锁定，无法添加软件。"
+                    : "该分类已加密，请先解锁再添加软件。",
+                "无法添加", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
 
         _isDialogOpen = true;
 
@@ -1095,6 +1079,7 @@ public partial class MainWindow : Window
     private void CtxRenameCategory_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem mi || mi.Tag is not Category cat) return;
+        if (!cat.CanModify) return; // 隐私分类未解锁/锁死时兜底拒绝
 
         _isDialogOpen = true;
         try
@@ -1114,6 +1099,7 @@ public partial class MainWindow : Window
     private void CtxChangeIcon_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem mi || mi.Tag is not Category cat) return;
+        if (!cat.CanModify) return; // 隐私分类未解锁/锁死时兜底拒绝
 
         _isDialogOpen = true;
         try
@@ -1124,7 +1110,7 @@ public partial class MainWindow : Window
                 cat.Icon = result.Value.emoji;
                 cat.CustomIcon = result.Value.customPath ?? "";
                 MainViewModel.LoadCategoryCustomIcon(cat);
-                _cfg.SaveImmediate();
+                _cfg.SaveImmediate(_cfg.Current);
             }
         }
         finally
@@ -1144,6 +1130,108 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>新建分类右侧的 ▲/▼ 箭头：展开/收起收纳的隐私分类入口。</summary>
+    private void PrivacyToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        bool expand = PrivacyEntryBtn.Visibility != Visibility.Visible;
+        PrivacyEntryBtn.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+        PrivacyToggleBtn.Content = expand ? "▼" : "▲";
+        PrivacyToggleBtn.ToolTip = expand ? "收起隐私分类入口" : "展开隐私分类入口";
+    }
+
+    /// <summary>
+    /// 左侧"🔒 隐私分类"入口状态机：
+    /// 无隐私分类 → 创建对话框；已锁死 → 提示只能删除重建；
+    /// 未解锁 → 输密码解锁后选中；已解锁 → 直接选中。
+    /// </summary>
+    private void PrivacyEntryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _isDialogOpen = true;
+        try
+        {
+            var privacyCat = _vm.PrivacyCategory;
+
+            // 尚无隐私分类 → 创建
+            if (privacyCat == null)
+            {
+                var result = PrivacyCreateDialog.Show();
+                if (result != null
+                    && !_vm.CreatePrivacyCategory(result.Value.name, result.Value.icon, result.Value.password))
+                {
+                    MessageBox.Show("创建失败：名称或密码无效。", "创建隐私分类",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+                return;
+            }
+
+            if (privacyCat.IsLocked)
+            {
+                MessageBox.Show("该分类已锁定，只能右键删除后重新创建。", "已锁定",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (!privacyCat.IsUnlocked)
+            {
+                if (PasswordUnlockDialog.Show(privacyCat))
+                {
+                    _vm.RefreshItems();
+                    _vm.SelectedCategory = privacyCat;
+                }
+                return;
+            }
+
+            _vm.SelectedCategory = privacyCat;
+        }
+        finally
+        {
+            _isDialogOpen = false;
+            Activate();
+            Focus();
+        }
+    }
+
+    /// <summary>空态解锁按钮：仅隐私分类锁定态显示。</summary>
+    private void UnlockPrivacyBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = _vm.SelectedCategory;
+        if (sel == null || !sel.IsPrivacyCategory || sel.IsLocked) return;
+
+        _isDialogOpen = true;
+        try
+        {
+            if (PasswordUnlockDialog.Show(sel))
+                _vm.RefreshItems(); // 选中已是该分类，直接刷新显示内容
+        }
+        finally
+        {
+            _isDialogOpen = false;
+            Activate();
+            Focus();
+        }
+    }
+
+    /// <summary>右键菜单"修改密码"：仅隐私分类显示，未解锁/锁死时禁用。</summary>
+    private void CtxChangePassword_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem mi || mi.Tag is not Category cat) return;
+        if (!cat.IsPrivacyCategory || !cat.CanModify) return;
+
+        _isDialogOpen = true;
+        try
+        {
+            if (ChangePasswordDialog.Show(cat))
+                MessageBox.Show("密码修改成功。", "修改密码",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        finally
+        {
+            _isDialogOpen = false;
+            Activate();
+            Focus();
+        }
+    }
+
     private void CatItem_RightClick(object sender, MouseButtonEventArgs e)
     {
         // Select the category on right-click
@@ -1151,14 +1239,38 @@ public partial class MainWindow : Window
             _vm.SelectedCategory = cat;
     }
 
+    /// <summary>
+    /// 右键菜单打开前按分类状态设置菜单项：
+    /// 隐私分类显示"修改密码"；未解锁/锁死时禁用重命名/更改图标/修改密码，
+    /// 删除始终可用（锁死后唯一出路是删除重建）。
+    /// </summary>
+    private void CatMenu_Opening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not Category cat) return;
+        if (fe.ContextMenu == null) return;
+
+        var canModify = cat.CanModify;
+        foreach (var obj in fe.ContextMenu.Items)
+        {
+            if (obj is not MenuItem mi) continue;
+            var header = mi.Header?.ToString();
+            if (header is "重命名" or "更改图标" or "修改密码")
+                mi.IsEnabled = canModify;
+            if (header == "修改密码")
+                mi.Visibility = cat.IsPrivacyCategory ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
     #endregion
 
     #region Drag & Drop
 
+    private bool CanDropHere => _vm.SelectedCategory != null && _vm.SelectedCategory.CanModify;
+
     private void ItemsPanel_DragEnter(object sender, DragEventArgs e)
     {
         _isDragging = true;
-        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        if (e.Data.GetDataPresent(DataFormats.FileDrop) && CanDropHere)
             e.Effects = DragDropEffects.Copy;
         else
             e.Effects = DragDropEffects.None;
@@ -1168,7 +1280,7 @@ public partial class MainWindow : Window
     private void ItemsPanel_DragOver(object sender, DragEventArgs e)
     {
         _isDragging = true;
-        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        if (e.Data.GetDataPresent(DataFormats.FileDrop) && CanDropHere)
             e.Effects = DragDropEffects.Copy;
         else
             e.Effects = DragDropEffects.None;
@@ -1188,6 +1300,7 @@ public partial class MainWindow : Window
         e.Handled = true;
         _isDragging = false;
         if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (!CanDropHere) return; // 隐私分类未解锁/锁死时拒绝文件拖入
         var files = (string[])e.Data.GetData(DataFormats.FileDrop);
         foreach (var f in files)
             _vm.AddFromFilePath(f);
@@ -1292,21 +1405,25 @@ public partial class MainWindow : Window
 
     private void DoExit()
     {
+        System.IO.File.AppendAllText(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+            $"{DateTime.Now:HH:mm:ss.fff} [DoExit] saving config\n");
         // Save configuration synchronously before force-exiting.
         // We bypass WPF's Close/Shutdown machinery entirely because
         // layered windows (AllowsTransparency=True) trigger visibility
         // errors during WPF's async teardown that cannot be guarded against.
         try
         {
-            _config = _cfg.Load();
-            _config.WindowPosition.X = Left;
-            _config.WindowPosition.Y = Top;
-            _config.WindowPosition.Width = Width;
-            _config.WindowPosition.Height = Height;
-            _cfg.SaveImmediate();
+            var config = _cfg.Current;
+            config.WindowPosition.X = Left;
+            config.WindowPosition.Y = Top;
+            config.WindowPosition.Width = Width;
+            config.WindowPosition.Height = Height;
+            _cfg.SaveImmediate(config);
         }
         catch { }
         Environment.Exit(0);
+        // Fallback: force-kill self if Environment.Exit didn't work
+        System.Diagnostics.Process.GetCurrentProcess().Kill();
     }
 
     /// <summary>Unconditionally exits the application. Called from tray menu.</summary>
@@ -1320,6 +1437,8 @@ public partial class MainWindow : Window
     {
         if (_isShuttingDown) return;
         _isShuttingDown = true;
+        System.IO.File.AppendAllText(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+            $"{DateTime.Now:HH:mm:ss.fff} [CloseButton] calling DoExit\n");
         DoExit();
     }
 

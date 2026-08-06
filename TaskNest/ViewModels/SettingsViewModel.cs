@@ -14,7 +14,7 @@ namespace InPro.ViewModels;
 
 public class SettingsViewModel : INotifyPropertyChanged
 {
-    private readonly ConfigService _cfg = new();
+    private readonly ConfigService _cfg = ConfigService.Instance;
     private readonly AppConfig _config;
     private readonly AppSettings _snapshot = null!;
 
@@ -145,9 +145,16 @@ public class SettingsViewModel : INotifyPropertyChanged
         set { _isRecording = value; OnPropertyChanged(); }
     }
 
+    private string _hintText = "";
+    public string HintText
+    {
+        get => _hintText;
+        set { _hintText = value; OnPropertyChanged(); }
+    }
+
     public SettingsViewModel()
     {
-        _config = _cfg.Load();
+        _config = _cfg.Current;
         _hotkeyText = _config.Settings.GlobalHotkey;
         _snapshot = new AppSettings
         {
@@ -164,7 +171,6 @@ public class SettingsViewModel : INotifyPropertyChanged
             RememberPosition = _config.Settings.RememberPosition,
             EnableAnimation = _config.Settings.EnableAnimation,
             HoverPreview = _config.Settings.HoverPreview,
-            RecentPanelExpanded = _config.Settings.RecentPanelExpanded,
             BottomBarExpanded = _config.Settings.BottomBarExpanded,
             GlobalHotkey = _config.Settings.GlobalHotkey,
             SearchHotkey = _config.Settings.SearchHotkey,
@@ -188,23 +194,44 @@ public class SettingsViewModel : INotifyPropertyChanged
 
         if (e.Key == Key.Escape) { IsRecording = false; return; }
 
+        // Alt 按下时 WPF 把 e.Key 报为 Key.System，真实按键在 e.SystemKey；
+        // 中文输入法激活时可能报 Key.ImeProcessed，真实按键在 e.ImeProcessedKey。
+        var key = e.Key == Key.System ? e.SystemKey
+                : e.Key == Key.ImeProcessed ? e.ImeProcessedKey
+                : e.Key;
+
         var mod = "";
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) mod += "Ctrl+";
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) mod += "Alt+";
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) mod += "Shift+";
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Windows)) mod += "Win+";
 
-        if (e.Key != Key.LeftCtrl && e.Key != Key.RightCtrl &&
-            e.Key != Key.LeftAlt && e.Key != Key.RightAlt &&
-            e.Key != Key.LeftShift && e.Key != Key.RightShift &&
-            e.Key != Key.LWin && e.Key != Key.RWin)
+        // 纯修饰键：继续等待主键
+        if (key == Key.LeftCtrl || key == Key.RightCtrl ||
+            key == Key.LeftAlt || key == Key.RightAlt ||
+            key == Key.LeftShift || key == Key.RightShift ||
+            key == Key.LWin || key == Key.RWin)
         {
-            SaveHotkey(mod + e.Key.ToString());
-            IsRecording = false;
+            HintText = mod.Length > 0
+                ? "继续按下主键（字母 / 数字 / F键）..."
+                : "请同时按下 Ctrl / Alt / Shift / Win 组合键";
+            return;
         }
+
+        if (key == Key.None) return;
+
+        // 全局热键必须带至少一个修饰键，否则会全局吞掉该按键
+        if (mod.Length == 0)
+        {
+            HintText = "需要至少一个修饰键（Ctrl / Alt / Shift / Win）";
+            return;
+        }
+
+        SaveHotkey(mod + key.ToString());
+        IsRecording = false;
     }
 
-    public void SaveAll() => _cfg.SaveImmediate();
+    public void SaveAll() => _cfg.SaveImmediate(_config);
 
     public void CancelChanges()
     {
@@ -221,7 +248,6 @@ public class SettingsViewModel : INotifyPropertyChanged
         _config.Settings.RememberPosition = _snapshot.RememberPosition;
         _config.Settings.EnableAnimation = _snapshot.EnableAnimation;
         _config.Settings.HoverPreview = _snapshot.HoverPreview;
-        _config.Settings.RecentPanelExpanded = _snapshot.RecentPanelExpanded;
         _config.Settings.BottomBarExpanded = _snapshot.BottomBarExpanded;
         _config.Settings.GlobalHotkey = _snapshot.GlobalHotkey;
         _config.Settings.SearchHotkey = _snapshot.SearchHotkey;

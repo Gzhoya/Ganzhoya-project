@@ -36,4 +36,9 @@
     <Using Remove="System.Drawing" />
   </ItemGroup>
 
+  <!-- Kill any running InPro before build to unlock the EXE -->
+  <Target Name="KillInPro" BeforeTargets="CoreBuild">
+    <Exec Command="powershell -NoProfile -Command &quot;Stop-Process -Name InPro -Force -ErrorAction SilentlyContinue; exit 0&quot;" />
+  </Target>
+
 </Project>

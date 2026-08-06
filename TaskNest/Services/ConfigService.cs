@@ -9,6 +9,8 @@ namespace InPro.Services;
 
 public class ConfigService
 {
+    public static readonly ConfigService Instance = new();
+
     private static readonly string PortableConfigFile = Path.Combine(
         Path.GetDirectoryName(Environment.ProcessPath)!, "config.json");
     private static readonly string AppDataConfigDir = Path.Combine(
@@ -35,6 +37,77 @@ public class ConfigService
 
     private AppConfig? _config;
     private DispatcherTimer? _saveTimer;
+    private FileSystemWatcher? _watcher;
+    private DispatcherTimer? _watchDebounceTimer;
+
+    /// <summary>Fired (debounced, UI thread) when config.json changes on disk —
+    /// including edits made outside the app. Listeners should re-read and re-apply.</summary>
+    public event Action? ConfigFileChanged;
+
+    /// <summary>
+    /// Watches config.json so external edits (e.g. manually editing the file)
+    /// take effect without restarting the app.
+    /// </summary>
+    public void StartWatching()
+    {
+        try
+        {
+            _watcher?.Dispose();
+            _watcher = new FileSystemWatcher(ConfigDir, "config.json")
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
+                EnableRaisingEvents = true,
+            };
+            _watcher.Changed += OnFileChanged;
+            _watcher.Created += OnFileChanged;
+            _watcher.Deleted += OnFileChanged;
+        }
+        catch { }
+    }
+
+    private void OnFileChanged(object sender, FileSystemEventArgs e)
+    {
+        try
+        {
+            // Debounce: the app writes this file itself on every setting change,
+            // so coalesce bursts and only fire once on the UI thread.
+            _watchDebounceTimer?.Stop();
+            _watchDebounceTimer = new DispatcherTimer(
+                TimeSpan.FromMilliseconds(600),
+                DispatcherPriority.Background,
+                (_, _) =>
+                {
+                    try
+                    {
+                        _watchDebounceTimer?.Stop();
+                        ConfigFileChanged?.Invoke();
+                    }
+                    catch { }
+                },
+                Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
+            _watchDebounceTimer.Start();
+        }
+        catch { }
+    }
+
+    /// <summary>Reads only the globalHotkey field from disk without touching the
+    /// in-memory config instance (so existing view-model references stay valid).</summary>
+    public string? ReadGlobalHotkeyFromDisk()
+    {
+        try
+        {
+            var json = File.ReadAllText(ConfigFile);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("settings", out var s) &&
+                s.TryGetProperty("globalHotkey", out var h))
+                return h.GetString();
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>Returns the current in-memory config without reloading.</summary>
+    public AppConfig Current => _config ?? Load();
 
     public AppConfig Load()
     {
@@ -89,14 +162,19 @@ public class ConfigService
         _saveTimer.Start();
     }
 
-    public void SaveImmediate()
+    public void SaveImmediate(AppConfig? config = null)
     {
-        if (_config == null) return;
+        var cfg = config ?? _config;
+        if (cfg == null) return;
+        // Keep _config in sync when caller passes a specific config object
+        if (config != null) _config = config;
         try
         {
             Directory.CreateDirectory(ConfigDir);
-            var json = JsonSerializer.Serialize(_config, JsonOpts);
+            var json = JsonSerializer.Serialize(cfg, JsonOpts);
             File.WriteAllText(ConfigFile, json);
+            File.AppendAllText(Path.Combine(ConfigDir, "debug.log"),
+                $"{DateTime.Now:HH:mm:ss.fff} [SaveImmediate] cats={cfg.Categories.Count} items={cfg.Categories.Sum(c=>c.Items.Count)} file={ConfigFile} bytes={json.Length}\n");
         }
         catch (Exception ex)
         {

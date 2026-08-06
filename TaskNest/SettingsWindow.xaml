@@ -145,7 +145,7 @@
                             <Button Grid.Column="1" Content="录制" Width="56" Height="28"
                                     Margin="8,0,0,0" Click="RecordHotkey_Click" />
                         </Grid>
-                        <TextBlock x:Name="RecordHint" Text="按下组合键..." FontSize="10"
+                        <TextBlock x:Name="RecordHint" Text="{Binding HintText}" FontSize="10"
                                    Foreground="#888" Margin="0,4,0,0" Visibility="Collapsed" />
                     </StackPanel>
                 </GroupBox>

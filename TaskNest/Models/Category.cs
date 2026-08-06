@@ -49,6 +49,54 @@ public class Category : INotifyPropertyChanged
         set { _sortOrder = value; OnPropertyChanged(); }
     }
 
+    // ── 隐私分类（密码） ──
+    // 有 PasswordHash 即为隐私分类；其余字段负责锁定状态持久化。
+
+    private string _passwordHash = "";
+    public string PasswordHash
+    {
+        get => _passwordHash;
+        set { _passwordHash = value; OnPropertyChanged(); }
+    }
+
+    private string _passwordSalt = "";
+    public string PasswordSalt
+    {
+        get => _passwordSalt;
+        set { _passwordSalt = value; OnPropertyChanged(); }
+    }
+
+    private int _failedAttempts;
+    public int FailedAttempts
+    {
+        get => _failedAttempts;
+        set { _failedAttempts = value; OnPropertyChanged(); }
+    }
+
+    private bool _isLocked;
+    public bool IsLocked
+    {
+        get => _isLocked;
+        set { _isLocked = value; OnPropertyChanged(); }
+    }
+
+    /// <summary>会话内解锁状态（重启/重新加载后自动回到锁定）。不持久化。</summary>
+    private bool _isUnlocked;
+    [JsonIgnore]
+    public bool IsUnlocked
+    {
+        get => _isUnlocked;
+        set { _isUnlocked = value; OnPropertyChanged(); }
+    }
+
+    /// <summary>是否隐私分类（设置了密码）。</summary>
+    [JsonIgnore]
+    public bool IsPrivacyCategory => !string.IsNullOrEmpty(_passwordHash);
+
+    /// <summary>当前是否允许修改内容（非隐私分类恒为 true；隐私分类需解锁且未锁死）。</summary>
+    [JsonIgnore]
+    public bool CanModify => !IsPrivacyCategory || (_isUnlocked && !_isLocked);
+
     public ObservableCollection<AppItem> Items { get; set; } = new();
 
     [JsonIgnore]

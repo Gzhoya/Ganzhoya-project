@@ -16,6 +16,12 @@ public partial class SettingsWindow : Window
         DataContext = _vm;
         Owner = Application.Current.MainWindow;
         _vm.PropertyChanged += (_, _) => _isModified = true;
+        _vm.PropertyChanged += (_, args) =>
+        {
+            // 热键录入/取消还原后立即重注册，无需重启
+            if (args.PropertyName == nameof(SettingsViewModel.HotkeyText))
+                (Application.Current as App)?.ReRegisterHotkey();
+        };
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -38,8 +44,10 @@ public partial class SettingsWindow : Window
             return;
         }
         _vm.IsRecording = true;
+        _vm.HintText = "按下组合键（Ctrl / Alt / Shift / Win + 一个键）...";
         RecordHint.Visibility = Visibility.Visible;
-        KeyDown += OnRecordKeyDown;
+        // 用 PreviewKeyDown：普通 KeyDown 在中文输入法激活时可能不触发
+        PreviewKeyDown += OnRecordKeyDown;
     }
 
     private void OnRecordKeyDown(object sender, KeyEventArgs e)
@@ -48,7 +56,7 @@ public partial class SettingsWindow : Window
         if (!_vm.IsRecording)
         {
             RecordHint.Visibility = Visibility.Collapsed;
-            KeyDown -= OnRecordKeyDown;
+            PreviewKeyDown -= OnRecordKeyDown;
         }
     }
 

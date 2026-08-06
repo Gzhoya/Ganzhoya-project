@@ -24,7 +24,7 @@ public partial class App : Application
     private static readonly EventWaitHandle ShowEvent = new(false, EventResetMode.AutoReset, "InPro_ShowSignal");
     private MainWindow? _mainWindow;
     private HotkeyService? _hotkey;
-    private readonly ConfigService _cfg = new();
+    private readonly ConfigService _cfg = ConfigService.Instance;
     private ResourceDictionary? _currentThemeDict;
     private System.Windows.Forms.NotifyIcon? _trayIcon;
 
@@ -105,24 +105,12 @@ public partial class App : Application
         InitializeTrayIcon();
 
         // Register global hotkey
-        try
-        {
-            var config = _cfg.Load();
-            if (!string.IsNullOrWhiteSpace(config.Settings.GlobalHotkey))
-            {
-                _hotkey = new HotkeyService(_mainWindow);
-                _hotkey.Pressed += () =>
-                {
-                    try
-                    {
-                        _mainWindow.Dispatcher.Invoke(() => _mainWindow.ToggleWindow());
-                    }
-                    catch { }
-                };
-                _hotkey.Register(config.Settings.GlobalHotkey);
-            }
-        }
-        catch { }
+        ReRegisterHotkey();
+
+        // Watch config.json so external edits (manual file edits) take effect
+        // without restarting — otherwise the running app keeps using the old value.
+        _cfg.StartWatching();
+        _cfg.ConfigFileChanged += OnConfigFileChanged;
 
         // Second-instance signal listener
         var signalThread = new Thread(() =>
@@ -139,6 +127,90 @@ public partial class App : Application
         })
         { IsBackground = true };
         signalThread.Start();
+    }
+
+    /// <summary>
+    /// (Re)registers the global hotkey from the current config. Called at startup
+    /// and whenever the hotkey changes in settings or config.json is edited
+    /// externally — without re-registering, a changed hotkey would only take
+    /// effect after restart.
+    /// </summary>
+    public void ReRegisterHotkey()
+    {
+        try
+        {
+            // Use the in-memory instance: Load() would replace _config and orphan
+            // the references held by MainWindow/SettingsViewModel.
+            var config = _cfg.Current;
+            var hotkey = config.Settings.GlobalHotkey;
+
+            if (string.IsNullOrWhiteSpace(hotkey))
+            {
+                _hotkey?.Unregister();
+                return;
+            }
+
+            if (_hotkey == null)
+            {
+                _hotkey = new HotkeyService(_mainWindow!);
+                _hotkey.Pressed += () =>
+                {
+                    try
+                    {
+                        _mainWindow?.Dispatcher.Invoke(() => _mainWindow.ToggleWindow());
+                    }
+                    catch { }
+                };
+            }
+
+            if (!_hotkey.Register(hotkey))
+            {
+                MessageBox.Show(
+                    $"全局热键 {hotkey} 注册失败，可能已被其他程序占用。\n请换一个组合键。",
+                    "InPro 热键", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                System.IO.File.AppendAllText(
+                    System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+                    $"{DateTime.Now:HH:mm:ss.fff} [ReRegisterHotkey] error: {ex.Message}\n");
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>
+    /// config.json changed on disk (external edit). Syncs the hotkey field into
+    /// the in-memory config and re-registers — other settings are not touched,
+    /// so view-model references stay consistent.
+    /// </summary>
+    private void OnConfigFileChanged()
+    {
+        try
+        {
+            var hotkey = _cfg.ReadGlobalHotkeyFromDisk();
+            if (string.IsNullOrEmpty(hotkey)) return;
+            if (hotkey == _cfg.Current.Settings.GlobalHotkey) return;
+
+            _cfg.Current.Settings.GlobalHotkey = hotkey;
+            System.IO.File.AppendAllText(
+                System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+                $"{DateTime.Now:HH:mm:ss.fff} [OnConfigFileChanged] hotkey -> {hotkey}\n");
+            ReRegisterHotkey();
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                System.IO.File.AppendAllText(
+                    System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro", "debug.log"),
+                    $"{DateTime.Now:HH:mm:ss.fff} [OnConfigFileChanged] error: {ex.Message}\n");
+            }
+            catch { }
+        }
     }
 
     private void ApplyThemeResources()

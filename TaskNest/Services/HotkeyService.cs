@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
@@ -28,20 +29,27 @@ public class HotkeyService : IDisposable
         _window = window;
     }
 
-    public void Register(string hotkey)
+    /// <summary>Registers the global hotkey. Returns false if parsing or registration failed.</summary>
+    public bool Register(string hotkey)
     {
         var hwnd = new WindowInteropHelper(_window).EnsureHandle();
         Unregister();
 
         var (mod, vk) = Parse(hotkey);
-        if (vk == 0) return;
+        if (vk == 0)
+        {
+            Log($"Register failed: cannot parse '{hotkey}'");
+            return false;
+        }
 
         _registered = RegisterHotKey(hwnd, HOTKEY_ID, mod, vk);
+        Log($"RegisterHotKey '{hotkey}' mod=0x{mod:X} vk=0x{vk:X} => {(_registered ? "OK" : "FAILED")}");
         if (_registered)
         {
             _source = HwndSource.FromHwnd(hwnd);
             _source?.AddHook(WndProc);
         }
+        return _registered;
     }
 
     public void Unregister()
@@ -64,6 +72,19 @@ public class HotkeyService : IDisposable
             handled = true;
         }
         return IntPtr.Zero;
+    }
+
+    private static void Log(string msg)
+    {
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "InPro");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "debug.log"),
+                $"{DateTime.Now:HH:mm:ss.fff} [HotkeyService] {msg}\n");
+        }
+        catch { }
     }
 
     private static (uint mod, uint vk) Parse(string hotkey)

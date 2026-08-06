@@ -27,6 +27,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
                         <Grid MouseRightButtonDown="CatItem_RightClick"
+                              ContextMenuOpening="CatMenu_Opening"
                               Background="Transparent">
                             <Grid.ContextMenu>
                                 <ContextMenu>
@@ -34,6 +35,8 @@
                                               Tag="{Binding}" />
                                     <MenuItem Header="更改图标" Click="CtxChangeIcon_Click"
                                               Tag="{Binding}" />
+                                    <MenuItem Header="修改密码" Click="CtxChangePassword_Click"
+                                              Tag="{Binding}" Visibility="Collapsed" />
                                     <Separator />
                                     <MenuItem Header="删除" Click="CtxDeleteCategory_Click"
                                               Tag="{Binding}" Foreground="#FF6B6B" />
@@ -106,7 +109,6 @@
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="40" />
-                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
@@ -202,85 +204,8 @@
                 </Grid>
             </Border>
 
-            <!-- Row 1: Recent items accordion -->
-            <StackPanel Grid.Row="1" x:Name="RecentPanel" Visibility="Collapsed">
-                <!-- Header -->
-                <Border x:Name="RecentHeader" Height="34" Background="#05000000"
-                        Cursor="Hand"
-                        MouseEnter="RecentHeader_MouseEnter"
-                        MouseLeave="RecentHeader_MouseLeave"
-                        MouseLeftButtonDown="RecentHeader_Click">
-                    <Grid Margin="12,0">
-                        <TextBlock Text="最近使用" FontSize="12"
-                                   Foreground="{DynamicResource TextSecondaryBrush}"
-                                   VerticalAlignment="Center" />
-                        <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center"
-                                   FontFamily="Segoe MDL2 Assets" FontSize="10"
-                                   Foreground="{DynamicResource TextMutedBrush}"
-                                   Text="&#xE76C;">
-                            <TextBlock.RenderTransform>
-                                <RotateTransform x:Name="RecentChevronRotate" Angle="90" />
-                            </TextBlock.RenderTransform>
-                        </TextBlock>
-                    </Grid>
-                </Border>
-                <!-- Collapsible content -->
-                <Border x:Name="RecentContent" Padding="12,0,12,8" Background="#05000000">
-                    <Border.LayoutTransform>
-                        <ScaleTransform x:Name="RecentContentScale" ScaleY="1" />
-                    </Border.LayoutTransform>
-                    <Grid>
-                        <TextBlock Text="暂无" FontSize="12"
-                                   Foreground="{DynamicResource TextMutedBrush}"
-                                   VerticalAlignment="Center">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock">
-                                    <Setter Property="Visibility" Value="Collapsed" />
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding RecentItems.Count}" Value="0">
-                                            <Setter Property="Visibility" Value="Visible" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
-                        <ItemsControl ItemsSource="{Binding RecentItems}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <WrapPanel Orientation="Horizontal" />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate DataType="{x:Type models:AppItem}">
-                                    <Button Cursor="Hand" Margin="0,0,8,0"
-                                            Background="Transparent" BorderThickness="0"
-                                            MouseDoubleClick="Item_DoubleClick">
-                                        <Button.Style>
-                                            <Style TargetType="Button">
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                                        <Setter Property="Background" Value="#30FFFFFF" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Button.Style>
-                                        <StackPanel Orientation="Horizontal">
-                                            <Image Source="{Binding IconSource}" Width="20" Height="20"
-                                                   Stretch="Uniform" Margin="0,0,4,0" />
-                                            <TextBlock Text="{Binding Name}" FontSize="12"
-                                                       Foreground="{DynamicResource TextPrimaryBrush}"
-                                                       VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </Button>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </Grid>
-                </Border>
-            </StackPanel>
-
-            <!-- Row 2: Left sidebar + right panel -->
-            <Grid Grid.Row="2" Background="#05000000">
+            <!-- Row 1: Left sidebar + right panel -->
+            <Grid Grid.Row="1" Background="#05000000">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="LeftColumn" Width="160" />
                     <ColumnDefinition Width="1" />
@@ -292,6 +217,7 @@
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
@@ -347,12 +273,44 @@
                             </ListBox.ItemTemplate>
                         </ListBox>
 
-                        <Button Grid.Row="1" Content="＋ 新建分类" FontSize="12"
-                                Height="32" Margin="8,4"
-                                Click="AddCategoryBtn_Click" Cursor="Hand"
-                                Background="Transparent"
-                                Foreground="{DynamicResource TextSecondaryBrush}"
-                                BorderThickness="0" HorizontalAlignment="Stretch" />
+                        <!-- 隐私分类入口：收纳在新建分类右侧的箭头中，默认收起。
+                             行结构与下方新建分类行一致（右侧留箭头位），展开时排版对齐 -->
+                        <Grid Grid.Row="1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="PrivacyEntryBtn" Grid.Column="0"
+                                    Content="🔒 隐私分类" FontSize="12"
+                                    Height="32" Margin="8,4"
+                                    Click="PrivacyEntryBtn_Click" Cursor="Hand"
+                                    Background="Transparent"
+                                    Foreground="{DynamicResource TextSecondaryBrush}"
+                                    BorderThickness="0" HorizontalAlignment="Stretch"
+                                    Visibility="Collapsed" />
+                            <!-- 与下方箭头按钮同尺寸的空占位，保证展开时按钮宽度对齐 -->
+                            <Border Grid.Column="1" Width="26" Margin="0,4,10,4" />
+                        </Grid>
+
+                        <Grid Grid.Row="2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" Content="＋ 新建分类" FontSize="12"
+                                    Height="32" Margin="8,4"
+                                    Click="AddCategoryBtn_Click" Cursor="Hand"
+                                    Background="Transparent"
+                                    Foreground="{DynamicResource TextSecondaryBrush}"
+                                    BorderThickness="0" HorizontalAlignment="Stretch" />
+                            <Button x:Name="PrivacyToggleBtn" Grid.Column="1" Content="▲"
+                                    FontSize="9" Width="26" Height="32" Margin="0,4,10,4"
+                                    Click="PrivacyToggleBtn_Click" Cursor="Hand"
+                                    Background="Transparent"
+                                    Foreground="{DynamicResource TextSecondaryBrush}"
+                                    BorderThickness="0"
+                                    ToolTip="展开 / 收起隐私分类入口" />
+                        </Grid>
                     </Grid>
                 </Border>
 
@@ -385,6 +343,15 @@
                             <TextBlock x:Name="EmptyHint" Text="点击左侧分类查看软件"
                                        FontSize="13" Foreground="{DynamicResource TextMutedBrush}"
                                        HorizontalAlignment="Center" Margin="0,8,0,0" />
+                            <Button x:Name="UnlockPrivacyBtn" Content="🔓 输入密码解锁"
+                                    FontSize="12" Height="30" Margin="0,12,0,0"
+                                    Click="UnlockPrivacyBtn_Click" Cursor="Hand"
+                                    HorizontalAlignment="Center"
+                                    Padding="14,0"
+                                    Visibility="Collapsed"
+                                    Background="{DynamicResource AccentBrush}"
+                                    Foreground="White"
+                                    BorderThickness="0" />
                         </StackPanel>
 
                         <!-- ScrollViewer with custom scrollbar -->
